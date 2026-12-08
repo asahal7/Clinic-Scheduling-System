@@ -8,6 +8,7 @@ import org.springframework.cache.annotation.Cacheable;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.abdimaalik.clinic.domain.Appointment;
 import com.abdimaalik.clinic.domain.AppointmentStatus;
@@ -30,8 +31,11 @@ public class ClinicService {
         return toResponseDTO(getAppointmentOrThrow(appointmentId));
     }
 
+    @Transactional
     public AppointmentResponseDTO scheduleAppointment(AppointmentDTO dto) {
         validateAppointment(dto);
+        // serialise check-then-insert per clinician to prevent concurrent double-booking
+        appointmentRepository.lockClinicianSchedule(dto.getClinicianName().trim());
         validateNoOverlap(dto);
 
         Appointment appointment = new Appointment();

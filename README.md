@@ -28,7 +28,7 @@ A backend appointment scheduling system built in Java and Spring Boot, designed 
 
 ## Key Engineering Decisions
 
-**Pessimistic locking** — double-booking is prevented at the database level via SELECT FOR UPDATE. This ensures two simultaneous booking requests for the same clinician slot cannot both succeed, regardless of timing.
+**Pessimistic locking** — each booking runs in a transaction that first takes a per-clinician PostgreSQL advisory lock (`pg_advisory_xact_lock`), so the overlap check and the insert cannot interleave. Two simultaneous requests for the same clinician slot cannot both succeed, while bookings for different clinicians proceed in parallel.
 
 **Waitlist engine** — when an appointment is cancelled, the system automatically promotes the next waitlisted patient into the freed slot. Promotion is transactional to prevent race conditions.
 
@@ -111,6 +111,28 @@ Error responses are structured and centralised via `GlobalExceptionHandler`:
   "timestamp": "2026-03-19T10:12:34",
   "message": "Appointment overlaps with an existing appointment"
 }
+```
+
+---
+
+## Results
+
+Measured by [`ConcurrentBookingStressTest`](src/test/java/com/abdimaalik/clinic/ConcurrentBookingStressTest.java) (JUnit 5 + Testcontainers, real PostgreSQL 16): **2,000 booking requests from 200 concurrent HTTP clients** against 10 clinicians, all targeting the same 4-hour window with overlapping 30/60-minute slots, so ~97% of requests collide. After the run, the database is checked with SQL for any pair of overlapping active appointments.
+
+| | Without per-clinician lock | With lock (current) |
+|---|---|---|
+| Double bookings (overlapping pairs in DB) | **5–16 per run** (3/3 runs) | **0** (4/4 runs) |
+| Accepted / rejected as overlap | 60–65 / 1,935–1,940 | 58–60 / 1,940–1,942 |
+| Server errors (non-200/400) | 0 | 0 |
+| Throughput | 1,490–1,720 req/s | **1,280–1,360 req/s** |
+| Latency p50 / p95 | 88–107 ms / 319–414 ms | 118–132 ms / 354–420 ms |
+
+Serialising bookings per clinician costs ~15–20% throughput under this worst-case contention and eliminates double booking entirely. Every accepted booking is persisted and every rejection returns the standard overlap error.
+
+Environment: Apple M2 (8 cores, 8 GB RAM), Docker Desktop with a 4 GB VM, test JVM capped at `-Xmx512m`. Latency includes all 200 clients queueing at once. Reproduce with:
+
+```
+mvn test -Dtest=ConcurrentBookingStressTest
 ```
 
 ---
