@@ -26,11 +26,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -46,13 +43,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 30/60-minute slots, so most requests collide. Afterwards the database itself
  * is checked with SQL for any overlapping pair.
  *
- * Runs against a real PostgreSQL (Testcontainers, postgres:16-alpine), sized
- * for an 8 GB machine. Redis is not needed: the booking path does not use the cache.
+ * Runs against a real PostgreSQL from {@link TestcontainersConfiguration}, sized
+ * for an 8 GB machine.
  */
-@Testcontainers
-@SpringBootTest(
-        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "spring.jpa.show-sql=false")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import(TestcontainersConfiguration.class)
 class ConcurrentBookingStressTest {
 
     private static final int TOTAL_REQUESTS = 2_000;
@@ -62,11 +57,6 @@ class ConcurrentBookingStressTest {
     private static final LocalDateTime WINDOW_START = LocalDateTime.of(2027, 1, 15, 9, 0);
     private static final String OVERLAP_MESSAGE =
             "Appointment overlaps with an existing active appointment for this clinician.";
-
-    @Container
-    @ServiceConnection
-    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine")
-            .withCommand("postgres", "-c", "shared_buffers=64MB", "-c", "max_connections=50");
 
     @LocalServerPort
     private int port;
