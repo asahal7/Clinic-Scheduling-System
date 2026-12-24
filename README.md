@@ -1,6 +1,6 @@
-# Clinic Scheduling & Waitlist Engine
+# Clinic Scheduling Engine
 
-A backend appointment scheduling system built in Java and Spring Boot, designed around the concurrency and correctness problems that make booking systems hard in practice — double-booking prevention, waitlist automation, and consistent state under concurrent requests.
+A backend appointment scheduling system built in Java and Spring Boot, designed around the concurrency and correctness problems that make booking systems hard in practice — double-booking prevention and consistent state under concurrent requests.
 
 ---
 
@@ -20,7 +20,7 @@ A backend appointment scheduling system built in Java and Spring Boot, designed 
 
 **Controller Layer** — handles HTTP requests, input validation, and structured error responses.
 
-**Service Layer** — business logic, overlap prevention, waitlist promotion, and invariant enforcement.
+**Service Layer** — business logic, overlap prevention, and invariant enforcement.
 
 **Repository Layer** — Spring Data JPA with pessimistic locking for concurrent booking safety.
 
@@ -28,13 +28,13 @@ A backend appointment scheduling system built in Java and Spring Boot, designed 
 
 ## Key Engineering Decisions
 
-**Pessimistic locking** — each booking runs in a transaction that first takes a per-clinician PostgreSQL advisory lock (`pg_advisory_xact_lock`), so the overlap check and the insert cannot interleave. Two simultaneous requests for the same clinician slot cannot both succeed, while bookings for different clinicians proceed in parallel.
+**Database-enforced overlap rule** — a PostgreSQL exclusion constraint (`appointments_no_overlap`) rejects overlapping active appointments for a clinician, whichever code path writes them. Cancelled appointments are excluded, so they never block a slot.
 
-**Waitlist engine** — when an appointment is cancelled, the system automatically promotes the next waitlisted patient into the freed slot. Promotion is transactional to prevent race conditions.
+**Pessimistic locking** — each booking runs in a transaction that first takes a per-clinician PostgreSQL advisory lock (`pg_advisory_xact_lock`), so the overlap check and the insert cannot interleave. Two simultaneous requests for the same clinician slot cannot both succeed, while bookings for different clinicians proceed in parallel. The constraint alone also prevents double booking, but concurrent inserts can then deadlock (see [Results](#results)), so both are kept.
 
-**Redis cache-aside pattern** — read-heavy endpoints are served from Redis where possible. Cache is invalidated on booking, cancellation, or rescheduling. TTL is set to 10 minutes.
+**Redis cache-aside pattern** — `GET /appointments/{id}` is served from Redis where possible. Status changes update the cached entry. TTL is set to 10 minutes.
 
-**Flyway migrations** — schema changes are versioned and applied automatically at startup, ensuring reproducible environments across local and CI.
+**Flyway migrations** — schema changes are versioned and applied automatically at startup; Hibernate only validates the schema (`ddl-auto=validate`), ensuring reproducible environments across local and CI.
 
 **DTO boundary** — entities are never leaked through the API layer. All responses use DTOs with a clean separation between persistence and transport models.
 
@@ -135,6 +135,31 @@ Environment: Apple M2 (8 cores, 8 GB RAM), Docker Desktop with a 4 GB VM, test J
 mvn test -Dtest=ConcurrentBookingStressTest
 ```
 
+### Is the lock still needed with the exclusion constraint?
+
+The same test with the constraint in place, with and without the lock:
+
+| | Constraint only (3 runs) | Constraint + lock (current, 1 run) |
+|---|---|---|
+| Double bookings | 0 / 0 / 0 | 0 |
+| Server errors (500) | 0 / 29 / 44 | 0 |
+| Deadlocks reported by PostgreSQL | 0 / 87 / 132 | 0 |
+| Throughput (req/s) | 907 / 75 / 55 | 889 |
+
+The constraint guarantees correctness; the lock keeps simultaneous bookings from deadlocking against each other.
+
+### Patient search index
+
+`GET /appointments?patientName=...` searches with `LIKE '%text%'`, which a B-tree index cannot serve. Migration V5 adds a trigram (GIN) index. Measured on 550,000 fake appointments, PostgreSQL 18, median of 9 runs with data in memory:
+
+| | Before | After |
+|---|---|---|
+| Plan | Parallel Seq Scan | Bitmap Index Scan |
+| Execution time | 41.5 ms | 5.5 ms |
+| Pages read | 7,311 | 218 |
+
+The index takes 16 MB and adds some work to each insert. Reproduce with `scripts/index-benchmark/run.sh`, which uses its own temporary database.
+
 ---
 
 ## Project Structure
@@ -153,7 +178,9 @@ src/main/java/com/abdimaalik/clinic/
 src/main/resources/db/migration/
 ├── V1__create_appointments_table.sql
 ├── V2__add_fee_to_appointments.sql
-└── V3__add_appointment_status.sql
+├── V3__add_appointment_status.sql
+├── V4__prevent_overlapping_appointments.sql
+└── V5__index_patient_name_search.sql
 ```
 
 ---

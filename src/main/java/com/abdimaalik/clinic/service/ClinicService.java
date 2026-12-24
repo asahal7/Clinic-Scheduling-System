@@ -1,10 +1,12 @@
 package com.abdimaalik.clinic.service;
 
 import java.math.BigDecimal;
+import java.sql.SQLException;
 import java.util.UUID;
 
 import org.springframework.cache.annotation.CachePut;
 import org.springframework.cache.annotation.Cacheable;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -18,6 +20,11 @@ import com.abdimaalik.clinic.repository.AppointmentRepository;
 
 @Service
 public class ClinicService {
+
+    /** PostgreSQL "exclusion_violation"; appointments_no_overlap is the table's only exclusion constraint. */
+    private static final String EXCLUSION_VIOLATION = "23P01";
+    private static final String OVERLAP_MESSAGE =
+            "Appointment overlaps with an existing active appointment for this clinician.";
 
     private final AppointmentRepository appointmentRepository;
 
@@ -34,7 +41,8 @@ public class ClinicService {
     @Transactional
     public AppointmentResponseDTO scheduleAppointment(AppointmentDTO dto) {
         validateAppointment(dto);
-        // serialise check-then-insert per clinician to prevent concurrent double-booking
+        // The exclusion constraint already makes double booking impossible. The lock is kept
+        // because concurrent inserts into it can deadlock; queueing per clinician avoids that.
         appointmentRepository.lockClinicianSchedule(dto.getClinicianName().trim());
         validateNoOverlap(dto);
 
@@ -47,7 +55,7 @@ public class ClinicService {
         appointment.setFee(dto.getFee());
         appointment.setStatus(AppointmentStatus.CONFIRMED);
 
-        return toResponseDTO(appointmentRepository.save(appointment));
+        return toResponseDTO(insertAppointment(appointment));
     }
 
     @CachePut(value = "appointments", key = "#appointmentId")
@@ -196,9 +204,24 @@ public class ClinicService {
                 );
 
         if (overlaps) {
-            throw new IllegalArgumentException(
-                    "Appointment overlaps with an existing active appointment for this clinician."
-            );
+            throw new IllegalArgumentException(OVERLAP_MESSAGE);
+        }
+    }
+
+    /**
+     * Flushes now rather than at commit, so a rejection by the database's exclusion
+     * constraint surfaces here and gives the same response as the overlap check.
+     */
+    private Appointment insertAppointment(Appointment appointment) {
+        try {
+            return appointmentRepository.saveAndFlush(appointment);
+        } catch (DataIntegrityViolationException ex) {
+            // Hibernate leaves the constraint name empty for exclusion constraints, so check the SQL state.
+            if (ex.getMostSpecificCause() instanceof SQLException cause
+                    && EXCLUSION_VIOLATION.equals(cause.getSQLState())) {
+                throw new IllegalArgumentException(OVERLAP_MESSAGE, ex);
+            }
+            throw ex;
         }
     }
 
