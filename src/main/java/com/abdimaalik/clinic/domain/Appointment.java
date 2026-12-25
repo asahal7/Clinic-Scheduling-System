@@ -19,6 +19,7 @@ public class Appointment {
     private UUID id;
 
     private String patientName;
+    private String patientEmail;
     private String clinicianName;
     private LocalDateTime startTime;
     private LocalDateTime endTime;
@@ -47,6 +48,14 @@ public class Appointment {
 
     public void setPatientName(String patientName) {
         this.patientName = patientName;
+    }
+
+    public String getPatientEmail() {
+        return patientEmail;
+    }
+
+    public void setPatientEmail(String patientEmail) {
+        this.patientEmail = patientEmail;
     }
 
     public String getClinicianName() {

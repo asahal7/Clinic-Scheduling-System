@@ -16,6 +16,8 @@ import com.abdimaalik.clinic.domain.Appointment;
 import com.abdimaalik.clinic.domain.AppointmentStatus;
 import com.abdimaalik.clinic.dto.AppointmentDTO;
 import com.abdimaalik.clinic.dto.AppointmentResponseDTO;
+import com.abdimaalik.clinic.messaging.AppointmentBookedEvent;
+import com.abdimaalik.clinic.messaging.OutboxRepository;
 import com.abdimaalik.clinic.repository.AppointmentRepository;
 
 @Service
@@ -27,9 +29,11 @@ public class ClinicService {
             "Appointment overlaps with an existing active appointment for this clinician.";
 
     private final AppointmentRepository appointmentRepository;
+    private final OutboxRepository outbox;
 
-    public ClinicService(AppointmentRepository appointmentRepository) {
+    public ClinicService(AppointmentRepository appointmentRepository, OutboxRepository outbox) {
         this.appointmentRepository = appointmentRepository;
+        this.outbox = outbox;
     }
 
     @Cacheable(value = "appointments", key = "#appointmentId")
@@ -49,13 +53,25 @@ public class ClinicService {
         Appointment appointment = new Appointment();
         appointment.setId(UUID.randomUUID());
         appointment.setPatientName(dto.getPatientName().trim());
+        appointment.setPatientEmail(trimToNull(dto.getPatientEmail()));
         appointment.setClinicianName(dto.getClinicianName().trim());
         appointment.setStartTime(dto.getStartTime());
         appointment.setEndTime(dto.getEndTime());
         appointment.setFee(dto.getFee());
         appointment.setStatus(AppointmentStatus.CONFIRMED);
 
-        return toResponseDTO(insertAppointment(appointment));
+        insertAppointment(appointment);
+        // Same transaction as the booking: both are saved, or neither is.
+        outbox.add(AppointmentBookedEvent.TYPE, new AppointmentBookedEvent(
+                appointment.getId(),
+                appointment.getPatientName(),
+                appointment.getPatientEmail(),
+                appointment.getClinicianName(),
+                appointment.getStartTime(),
+                appointment.getEndTime()
+        ));
+
+        return toResponseDTO(appointment);
     }
 
     @CachePut(value = "appointments", key = "#appointmentId")
@@ -169,6 +185,11 @@ public class ClinicService {
             throw new IllegalArgumentException("Patient name must not be blank.");
         }
 
+        String patientEmail = trimToNull(dto.getPatientEmail());
+        if (patientEmail != null && !patientEmail.matches("[^@\\s]+@[^@\\s]+")) {
+            throw new IllegalArgumentException("Patient email is not a valid email address.");
+        }
+
         if (dto.getClinicianName() == null || dto.getClinicianName().isBlank()) {
             throw new IllegalArgumentException("Clinician name must not be blank.");
         }
@@ -194,6 +215,10 @@ public class ClinicService {
         }
     }
 
+    private static String trimToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
     private void validateNoOverlap(AppointmentDTO dto) {
         boolean overlaps =
                 appointmentRepository.existsByClinicianNameAndStartTimeLessThanAndEndTimeGreaterThanAndStatusNot(
@@ -212,9 +237,9 @@ public class ClinicService {
      * Flushes now rather than at commit, so a rejection by the database's exclusion
      * constraint surfaces here and gives the same response as the overlap check.
      */
-    private Appointment insertAppointment(Appointment appointment) {
+    private void insertAppointment(Appointment appointment) {
         try {
-            return appointmentRepository.saveAndFlush(appointment);
+            appointmentRepository.saveAndFlush(appointment);
         } catch (DataIntegrityViolationException ex) {
             // Hibernate leaves the constraint name empty for exclusion constraints, so check the SQL state.
             if (ex.getMostSpecificCause() instanceof SQLException cause

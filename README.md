@@ -18,6 +18,14 @@ A backend appointment scheduling system built in Java and Spring Boot, designed 
                              └──────────────┘
 ```
 
+Confirmation emails are sent separately from the booking request:
+
+```
+booking + outbox row ──▶ relay ──▶ RabbitMQ ──▶ email worker ──▶ Mailpit
+  (one transaction)     (every 1s)     │         (skips repeats)  (local test inbox)
+                                       └─ 4 failed attempts ──▶ dead-letter queue
+```
+
 **Controller Layer** — handles HTTP requests, input validation, and structured error responses.
 
 **Service Layer** — business logic, overlap prevention, and invariant enforcement.
@@ -31,6 +39,12 @@ A backend appointment scheduling system built in Java and Spring Boot, designed 
 **Database-enforced overlap rule** — a PostgreSQL exclusion constraint (`appointments_no_overlap`) rejects overlapping active appointments for a clinician, whichever code path writes them. Cancelled appointments are excluded, so they never block a slot.
 
 **Pessimistic locking** — each booking runs in a transaction that first takes a per-clinician PostgreSQL advisory lock (`pg_advisory_xact_lock`), so the overlap check and the insert cannot interleave. Two simultaneous requests for the same clinician slot cannot both succeed, while bookings for different clinicians proceed in parallel. The constraint alone also prevents double booking, but concurrent inserts can then deadlock (see [Results](#results)), so both are kept.
+
+**Transactional outbox** — a booking and its "appointment booked" event are saved in one transaction, so a crash or a RabbitMQ outage cannot lose the event or announce a booking that was rolled back. A relay publishes unsent rows and marks them sent only after the broker confirms.
+
+**Idempotent email worker** — delivery is at least once, so the worker records each message ID and skips repeats. Failures are retried with increasing waits, then moved to a dead-letter queue. A crash between sending an email and committing its ID could still repeat that one email; SMTP offers no way to rule that out.
+
+**Test email only** — mail goes to a local Mailpit server, and the worker refuses any recipient outside `example.com`.
 
 **Redis cache-aside pattern** — `GET /appointments/{id}` is served from Redis where possible. Status changes update the cached entry. TTL is set to 10 minutes.
 
@@ -51,6 +65,8 @@ A backend appointment scheduling system built in Java and Spring Boot, designed 
 | Database | PostgreSQL |
 | ORM | Spring Data JPA + Hibernate |
 | Cache | Redis |
+| Messaging | RabbitMQ |
+| Email (local testing) | Mailpit |
 | Migrations | Flyway |
 | Build | Maven |
 | Testing | JUnit 5 · Spring Integration Tests |
@@ -83,12 +99,15 @@ Example request:
 ```json
 {
   "patientName": "Alice Johnson",
+  "patientEmail": "alice@example.com",
   "clinicianName": "Dr Smith",
   "startTime": "2026-03-20T10:00:00",
   "endTime": "2026-03-20T10:30:00",
   "fee": 75.00
 }
 ```
+
+`patientEmail` is optional; without it, no confirmation email is sent.
 
 Example response:
 
@@ -171,6 +190,7 @@ src/main/java/com/abdimaalik/clinic/
 ├── domain/
 ├── dto/
 ├── exception/
+├── messaging/
 ├── repository/
 ├── service/
 └── ClinicSchedulingApplication.java
@@ -180,14 +200,15 @@ src/main/resources/db/migration/
 ├── V2__add_fee_to_appointments.sql
 ├── V3__add_appointment_status.sql
 ├── V4__prevent_overlapping_appointments.sql
-└── V5__index_patient_name_search.sql
+├── V5__index_patient_name_search.sql
+└── V6__add_outbox_and_processed_messages.sql
 ```
 
 ---
 
 ## Running Locally
 
-### Option 1: Docker Compose (recommended)
+### Option 1: Docker Compose (API and PostgreSQL only)
 
 Prerequisites: Docker and Docker Compose installed.
 
@@ -197,11 +218,11 @@ cd clinic-scheduling-system
 docker compose up --build
 ```
 
-Server starts at http://localhost:8081. PostgreSQL and the application container are configured automatically.
+Server starts at http://localhost:8081. PostgreSQL and the application container are configured automatically. Redis, RabbitMQ and Mailpit are not included yet, so caching and confirmation emails need Option 2.
 
-### Option 2: Maven + local PostgreSQL
+### Option 2: Maven + local services
 
-Prerequisites: PostgreSQL running locally.
+Prerequisites: PostgreSQL and Redis running locally. For confirmation emails, also RabbitMQ and Mailpit (`brew install rabbitmq mailpit`); bookings work without them and the emails are sent once they are running. Sent emails appear at http://localhost:8025.
 
 ```
 git clone https://github.com/asahal7/clinic-scheduling-system.git
