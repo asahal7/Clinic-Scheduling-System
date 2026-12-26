@@ -32,7 +32,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 class GeminiEvaluationTest {
 
     private static final Path PHRASES = Path.of("src/test/resources/booking/eval-phrases.txt");
-    private static final String MODEL = System.getProperty("gemini.eval.model", "gemini-3.8-flash");
+    private static final String MODEL = System.getProperty("gemini.eval.model", "gemini-3.5-flash-lite");
     private static final Path ANSWERS = Path.of("target/eval-" + MODEL + ".tsv");
     private static final List<String> FIELDS = List.of("specialty", "date", "from", "to");
     private static final Duration TIME_LIMIT = Duration.ofMinutes(Long.getLong("gemini.eval.minutes", 8));

@@ -84,7 +84,7 @@ A booking request in plain English is read by an LLM, but only Java touches the 
 | Messaging | RabbitMQ |
 | Email (local testing) | Mailpit |
 | Migrations | Flyway |
-| Language model | Gemini API (`gemini-3.8-flash`) |
+| Language model | Gemini API (`gemini-3.5-flash-lite`) |
 | Build | Maven |
 | Testing | JUnit 5 · Spring Integration Tests |
 | Containerisation | Docker + Docker Compose |
@@ -224,18 +224,17 @@ The index takes 16 MB and adds some work to each insert. Reproduce with `scripts
 
 | Model | Fields correct | Phrases fully correct |
 |---|---|---|
-| `gemini-3.5-flash-lite` (comparison) | 199/200 | 49/50 |
-| `gemini-3.8-flash` (default) | not measured yet | not measured yet |
+| `gemini-3.5-flash-lite` (default) | 199/200 | 49/50 |
 
 The one mistake: "dentist Thursday or Friday morning" was read as Thursday instead of being left open. This was one run, on 26 December 2026, and the phrases and the prompt had the same author, so real users will be harder to read.
 
-The default model is not measured because the free tier allowed 20 requests a day for it, and it was overloaded that day. The evaluation saves its answers and continues where it stopped:
+`gemini-3.8-flash` was the first choice but is not measured: it was overloaded that day, and the free tier allowed only 20 requests a day for it. The evaluation saves its answers and continues where it stopped:
 
 ```
 mvn test -Dtest=GeminiEvaluationTest -Dgemini.eval=true
 ```
 
-Add `-Dgemini.eval.model=gemini-3.5-flash-lite` to test another model.
+Add `-Dgemini.eval.model=...` to test another model.
 
 ---
 
