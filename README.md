@@ -26,6 +26,18 @@ booking + outbox row ──▶ relay ──▶ RabbitMQ ──▶ email worker �
                                        └─ 4 failed attempts ──▶ dead-letter queue
 ```
 
+A booking request in plain English is read by an LLM, but only Java touches the database:
+
+```
+"a physio next Tuesday afternoon"
+   │
+   ▼
+ Gemini ──▶ 4 text fields ──▶ Java checks each one ──▶ free slots from PostgreSQL ──▶ user picks one
+   │                              │                                                      │
+   └─ down or slow: 503,          └─ missing or unclear:                                 ▼
+      book manually instead          ask the user                       POST /appointments (normal booking)
+```
+
 **Controller Layer** — handles HTTP requests, input validation, and structured error responses.
 
 **Service Layer** — business logic, overlap prevention, and invariant enforcement.
@@ -45,6 +57,10 @@ booking + outbox row ──▶ relay ──▶ RabbitMQ ──▶ email worker �
 **Idempotent email worker** — delivery is at least once, so the worker records each message ID and skips repeats. Failures are retried with increasing waits, then moved to a dead-letter queue. A crash between sending an email and committing its ID could still repeat that one email; SMTP offers no way to rule that out.
 
 **Test email only** — mail goes to a local Mailpit server, and the worker refuses any recipient outside `example.com`.
+
+**The LLM only reads text** — Gemini turns a sentence into a specialty, date and time range, sent as strict JSON. It has no access to the database and cannot book. Java treats its answer as untrusted input: every field is validated, a date that contradicts the weekday the user named is rejected, and anything missing becomes a question instead of a guess. The reply spells out the date so the user can catch a misreading before booking.
+
+**Booking works without the LLM** — calls time out after 10 seconds, a quick overload error is retried once, and a rate limit pauses calls for as long as Gemini asks. When it is unavailable the API returns 503 and points to `GET /available-slots`, the same search without AI. The provider sits behind the `BookingRequestParser` interface, and tests use a fake.
 
 **Redis cache-aside pattern** — `GET /appointments/{id}` is served from Redis where possible. Status changes update the cached entry. TTL is set to 10 minutes.
 
@@ -68,6 +84,7 @@ booking + outbox row ──▶ relay ──▶ RabbitMQ ──▶ email worker �
 | Messaging | RabbitMQ |
 | Email (local testing) | Mailpit |
 | Migrations | Flyway |
+| Language model | Gemini API (`gemini-3.8-flash`) |
 | Build | Maven |
 | Testing | JUnit 5 · Spring Integration Tests |
 | Containerisation | Docker + Docker Compose |
@@ -79,6 +96,8 @@ booking + outbox row ──▶ relay ──▶ RabbitMQ ──▶ email worker �
 | Method | Endpoint | Description |
 |---|---|---|
 | POST | `/appointments` | Book a new appointment |
+| POST | `/booking-requests` | Describe an appointment in plain English and get free slots |
+| GET | `/available-slots` | Find free slots by specialty, date and time |
 | GET | `/appointments` | List appointments (paginated, filterable) |
 | GET | `/appointments/{id}` | Get appointment by ID |
 | PATCH | `/appointments/{id}/cancel` | Cancel an appointment |
@@ -122,6 +141,26 @@ Example response:
   "status": "CONFIRMED"
 }
 ```
+
+Example of booking in plain English:
+
+```
+POST /booking-requests
+{"text": "Can I see a physio next Tuesday afternoon?"}
+```
+
+```json
+{
+  "status": "OPTIONS",
+  "message": "Free slots for a physiotherapist on Tuesday 29 December 2026 between 12:00 and 17:00. Choose one to book.",
+  "understoodAs": {"specialty": "PHYSIOTHERAPY", "date": "2026-12-29", "from": "12:00:00", "to": "17:00:00"},
+  "options": [
+    {"clinicianName": "Priya Shah", "startTime": "2026-12-29T12:00:00", "endTime": "2026-12-29T12:30:00", "fee": 60.00}
+  ]
+}
+```
+
+`status` is `OPTIONS`, `NO_SLOTS` or `NEEDS_INFO`, where `message` holds the question to answer. To confirm, send the chosen option with a `patientName` to `POST /appointments`. A slot is not held until then, so if somebody else takes it first the booking is rejected as an overlap.
 
 Error responses are structured and centralised via `GlobalExceptionHandler`:
 
@@ -179,12 +218,32 @@ The constraint guarantees correctness; the lock keeps simultaneous bookings from
 
 The index takes 16 MB and adds some work to each insert. Reproduce with `scripts/index-benchmark/run.sh`, which uses its own temporary database.
 
+### Reading booking requests
+
+50 test phrases with fixed expected answers, including typos, UK phrases such as "Thursday week", missing details, symptoms without a specialty, attempts to override the instructions, and dates around year end and a leap day. Each has 4 fields, and a detail the user did not give must come back as null.
+
+| Model | Fields correct | Phrases fully correct |
+|---|---|---|
+| `gemini-3.5-flash-lite` (comparison) | 199/200 | 49/50 |
+| `gemini-3.8-flash` (default) | not measured yet | not measured yet |
+
+The one mistake: "dentist Thursday or Friday morning" was read as Thursday instead of being left open. This was one run, on 26 December 2026, and the phrases and the prompt had the same author, so real users will be harder to read.
+
+The default model is not measured because the free tier allowed 20 requests a day for it, and it was overloaded that day. The evaluation saves its answers and continues where it stopped:
+
+```
+mvn test -Dtest=GeminiEvaluationTest -Dgemini.eval=true
+```
+
+Add `-Dgemini.eval.model=gemini-3.5-flash-lite` to test another model.
+
 ---
 
 ## Project Structure
 
 ```
 src/main/java/com/abdimaalik/clinic/
+├── booking/
 ├── config/
 ├── controller/
 ├── domain/
@@ -201,7 +260,8 @@ src/main/resources/db/migration/
 ├── V3__add_appointment_status.sql
 ├── V4__prevent_overlapping_appointments.sql
 ├── V5__index_patient_name_search.sql
-└── V6__add_outbox_and_processed_messages.sql
+├── V6__add_outbox_and_processed_messages.sql
+└── V7__add_clinicians.sql
 ```
 
 ---
@@ -229,6 +289,12 @@ git clone https://github.com/asahal7/clinic-scheduling-system.git
 cd clinic-scheduling-system
 
 psql -U postgres -c "CREATE DATABASE clinic_db;"
+```
+
+To use `POST /booking-requests`, get a [Gemini API key](https://aistudio.google.com/apikey) and set it as an environment variable. Everything else works without it. Never put the key in a file in this repository. The text of a request is sent to Google, so use fake data only.
+
+```
+export GEMINI_API_KEY=your-key
 ```
 
 Configure `src/main/resources/application.properties`:
