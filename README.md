@@ -50,6 +50,8 @@ A booking request in plain English is read by an LLM, but only Java touches the 
 
 **Database-enforced overlap rule** — a PostgreSQL exclusion constraint (`appointments_no_overlap`) rejects overlapping active appointments for a clinician, whichever code path writes them. Cancelled appointments are excluded, so they never block a slot.
 
+**One clinician, one diary** — an appointment must belong to a clinician in the `clinicians` table (foreign key). Names are matched ignoring case, dots and extra spaces, so "dr. brown" and "Dr Brown" are the same person, and an unknown name is rejected instead of creating a second diary. Clinicians are linked by name, so two people cannot share the same name.
+
 **Pessimistic locking** — each booking runs in a transaction that first takes a per-clinician PostgreSQL advisory lock (`pg_advisory_xact_lock`), so the overlap check and the insert cannot interleave. Two simultaneous requests for the same clinician slot cannot both succeed, while bookings for different clinicians proceed in parallel. The constraint alone also prevents double booking, but concurrent inserts can then deadlock (see [Results](#results)), so both are kept.
 
 **Transactional outbox** — a booking and its "appointment booked" event are saved in one transaction, so a crash or a RabbitMQ outage cannot lose the event or announce a booking that was rolled back. A relay publishes unsent rows and marks them sent only after the broker confirms.
@@ -58,7 +60,7 @@ A booking request in plain English is read by an LLM, but only Java touches the 
 
 **Test email only** — mail goes to a local Mailpit server, and the worker refuses any recipient outside `example.com`.
 
-**The LLM only reads text** — Gemini turns a sentence into a specialty, date and time range, sent as strict JSON. It has no access to the database and cannot book. Java treats its answer as untrusted input: every field is validated, a date that contradicts the weekday the user named is rejected, and anything missing becomes a question instead of a guess. The reply spells out the date so the user can catch a misreading before booking.
+**The LLM only reads text** — Gemini turns a sentence into a specialty, date and time range, sent as strict JSON. It has no access to the database and cannot book. Java treats its answer as untrusted input: every field is validated, a date that contradicts the weekday the user named is rejected, and anything missing or open, such as "Thursday or Friday", becomes a question instead of a guess. The reply spells out the date so the user can catch a misreading before booking.
 
 **Booking works without the LLM** — calls time out after 10 seconds, a quick overload error is retried once, and a rate limit pauses calls for as long as Gemini asks. When it is unavailable the API returns 503 and points to `GET /available-slots`, the same search without AI. The provider sits behind the `BookingRequestParser` interface, and tests use a fake.
 
@@ -138,7 +140,8 @@ Example response:
   "startTime": "2026-03-20T10:00:00",
   "endTime": "2026-03-20T10:30:00",
   "fee": 75.00,
-  "status": "CONFIRMED"
+  "status": "CONFIRMED",
+  "day": "Friday 20 March 2026"
 }
 ```
 
@@ -155,7 +158,7 @@ POST /booking-requests
   "message": "Free slots for a physiotherapist on Tuesday 29 December 2026 between 12:00 and 17:00. Choose one to book.",
   "understoodAs": {"specialty": "PHYSIOTHERAPY", "date": "2026-12-29", "from": "12:00:00", "to": "17:00:00"},
   "options": [
-    {"clinicianName": "Priya Shah", "startTime": "2026-12-29T12:00:00", "endTime": "2026-12-29T12:30:00", "fee": 60.00}
+    {"clinicianName": "Priya Shah", "startTime": "2026-12-29T12:00:00", "endTime": "2026-12-29T12:30:00", "fee": 60.00, "day": "Tuesday 29 December 2026"}
   ]
 }
 ```
@@ -220,13 +223,14 @@ The index takes 16 MB and adds some work to each insert. Reproduce with `scripts
 
 ### Reading booking requests
 
-50 test phrases with fixed expected answers, including typos, UK phrases such as "Thursday week", missing details, symptoms without a specialty, attempts to override the instructions, and dates around year end and a leap day. Each has 4 fields, and a detail the user did not give must come back as null.
+Test phrases with fixed expected answers, including typos, UK phrases such as "Thursday week", missing details, symptoms without a specialty, attempts to override the instructions, and dates around year end and a leap day. Each has 4 fields, and a detail the user did not give must come back as null.
 
 | Model | Fields correct | Phrases fully correct |
 |---|---|---|
-| `gemini-3.5-flash-lite` (default) | 199/200 | 49/50 |
+| `gemini-3.5-flash-lite`, first version (50 phrases, same in 2 runs) | 199/200 | 49/50 |
+| `gemini-3.5-flash-lite`, current prompt (56 phrases, 1 run) | 224/224 | 56/56 |
 
-The one mistake: "dentist Thursday or Friday morning" was read as Thursday instead of being left open. This was one run, on 26 December 2026, and the phrases and the prompt had the same author, so real users will be harder to read.
+The first version read "dentist Thursday or Friday morning" as Thursday instead of leaving it open. The prompt now covers this, Java also checks for it, and six phrases about choosing between days were added. The prompt was changed after seeing that mistake, and the phrases and the prompt had the same author, so a perfect score here does not mean real users will always be read correctly.
 
 `gemini-3.8-flash` was the first choice but is not measured: it was overloaded that day, and the free tier allowed only 20 requests a day for it. The evaluation saves its answers and continues where it stopped:
 
@@ -260,7 +264,8 @@ src/main/resources/db/migration/
 ├── V4__prevent_overlapping_appointments.sql
 ├── V5__index_patient_name_search.sql
 ├── V6__add_outbox_and_processed_messages.sql
-└── V7__add_clinicians.sql
+├── V7__add_clinicians.sql
+└── V8__link_appointments_to_clinicians.sql
 ```
 
 ---

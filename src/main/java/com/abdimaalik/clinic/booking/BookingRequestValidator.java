@@ -29,6 +29,14 @@ public class BookingRequestValidator {
     private static final DateTimeFormatter TIME =
             DateTimeFormatter.ofPattern("HH:mm").withResolverStyle(ResolverStyle.STRICT);
 
+    private static final String DAY =
+            "(?:mon(?:day)?|tue(?:s|sday)?|wed(?:s|nesday)?|thu(?:rs?|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?"
+            + "|today|(?<!after )tomorrow)";
+    /** "Thursday or Friday", "Thurs/Fri", "Monday morning or on Tuesday", "between Monday and Thursday". */
+    private static final Pattern CHOICE_OF_DAYS = Pattern.compile(
+            "\\b" + DAY + "\\b(?:\\s+\\S+){0,3}?\\s*(?:/|\\bor\\b|\\band\\b|\\bto\\b|-)\\s*(?:\\S+\\s+){0,3}?" + DAY + "\\b",
+            Pattern.CASE_INSENSITIVE);
+
     private final Clock clock;
 
     public BookingRequestValidator(Clock clock) {
@@ -66,6 +74,11 @@ public class BookingRequestValidator {
     }
 
     private LocalDate date(String text, String value, List<String> questions) {
+        // Checked here as well as in the prompt, because the LLM sometimes just picks the first day.
+        if (CHOICE_OF_DAYS.matcher(text).find()) {
+            questions.add("You mentioned more than one day. Which one would you like?");
+            return null;
+        }
         LocalDate date = parse(value, v -> LocalDate.parse(v, DATE));
         LocalDate today = LocalDate.now(clock);
         if (date == null || contradictsWeekday(text, date)) {

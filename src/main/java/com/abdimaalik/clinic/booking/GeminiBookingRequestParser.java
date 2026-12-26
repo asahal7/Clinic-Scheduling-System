@@ -55,7 +55,9 @@ public class GeminiBookingRequestParser implements BookingRequestParser {
             date: YYYY-MM-DD, in the Europe/London time zone. Look it up in the calendar below.
             A weekday on its own, or "this" weekday, is the first one after today.
             "next" weekday is that day in next calendar week, where weeks start on Monday.
-            If several days are possible, or only a week or month is given, use null.
+            If the user gives two or more possible days, for example "Thursday or Friday", "the 5th or 6th"
+            or "Monday to Wednesday", use null. Never pick one of them. If only a week or month is given,
+            use null. Still fill in from and to.
 
             from and to: 24-hour HH:MM.
             morning is 09:00 to 12:00, afternoon is 12:00 to 17:00, evening is 17:00 to 20:00,

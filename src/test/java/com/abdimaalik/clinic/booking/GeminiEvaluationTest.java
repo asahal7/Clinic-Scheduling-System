@@ -20,7 +20,7 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 /**
- * Sends the 50 phrases to the real Gemini API and reports how many fields are right.
+ * Sends the test phrases to the real Gemini API and reports how many fields are right.
  * A measurement, not a pass/fail test, so it only runs when asked for:
  *
  * mvn test -Dtest=GeminiEvaluationTest -Dgemini.eval=true

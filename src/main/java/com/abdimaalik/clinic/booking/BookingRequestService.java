@@ -2,13 +2,12 @@ package com.abdimaalik.clinic.booking;
 
 import java.time.Clock;
 import java.time.LocalDate;
-import java.time.format.DateTimeFormatter;
 import java.util.List;
-import java.util.Locale;
 
 import org.springframework.stereotype.Service;
 
 import com.abdimaalik.clinic.booking.BookingRequestResponse.Status;
+import com.abdimaalik.clinic.dto.ReadableDay;
 
 /**
  * Sentence in, bookable options out. Nothing is booked here: the user picks an option and
@@ -19,8 +18,6 @@ import com.abdimaalik.clinic.booking.BookingRequestResponse.Status;
 public class BookingRequestService {
 
     static final int MAX_TEXT_LENGTH = 500;
-    private static final DateTimeFormatter READABLE_DATE =
-            DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", Locale.UK);
 
     private final BookingRequestParser parser;
     private final BookingRequestValidator validator;
@@ -54,7 +51,7 @@ public class BookingRequestService {
         List<AvailableSlot> slots = slotFinder.findFreeSlots(search);
         // Spelling out the date lets the user catch a misreading before booking.
         String when = "%s on %s between %s and %s".formatted(
-                search.specialty().label(), READABLE_DATE.format(search.date()), search.from(), search.to());
+                search.specialty().label(), ReadableDay.of(search.date()), search.from(), search.to());
         return slots.isEmpty()
                 ? new BookingRequestResponse(Status.NO_SLOTS,
                         "No free slots for a " + when + ". Please try another time.", search, slots)

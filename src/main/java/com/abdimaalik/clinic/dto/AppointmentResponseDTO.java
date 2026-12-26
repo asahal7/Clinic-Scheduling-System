@@ -6,6 +6,7 @@ import java.time.LocalDateTime;
 import java.util.UUID;
 
 import com.abdimaalik.clinic.domain.AppointmentStatus;
+import com.fasterxml.jackson.annotation.JsonProperty;
 
 public class AppointmentResponseDTO implements Serializable {
 
@@ -56,6 +57,12 @@ public class AppointmentResponseDTO implements Serializable {
 
     public void setClinicianName(String clinicianName) {
         this.clinicianName = clinicianName;
+    }
+
+    /** Calculated, not stored. Read only, so it is ignored when a cached copy is loaded from Redis. */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getDay() {
+        return startTime == null ? null : ReadableDay.of(startTime.toLocalDate());
     }
 
     public LocalDateTime getStartTime() {

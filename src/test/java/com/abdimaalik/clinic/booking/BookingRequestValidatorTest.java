@@ -9,6 +9,7 @@ import java.time.ZoneId;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -58,6 +59,35 @@ class BookingRequestValidatorTest {
         var result = validator.validate("I need an appointment", new ParsedRequest(null, null, null, null));
 
         assertThat(result.questions()).hasSize(3);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "dentist Thursday or Friday morning",
+            "dentist Thurs/Fri morning",
+            "dentist on Thursday morning or maybe on Friday",
+            "dentist between Monday and Thursday",
+            "dentist Mon-Wed",
+            "dentist today or tomorrow",
+            "dentist Sat or Sun"})
+    void asksWhichDayWhenTheUserNamesMoreThanOneEvenIfTheLlmPickedOne(String text) {
+        var result = validator.validate(text, new ParsedRequest("DENTISTRY", "2027-07-08", "09:00", "12:00"));
+
+        assertThat(result.search()).isNull();
+        assertThat(result.questions()).containsExactly("You mentioned more than one day. Which one would you like?");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "dentist on Thursday, morning or afternoon",
+            "dentist Thursday 9am to 11am",
+            "not Friday, Thursday please, dentist",
+            "dentist the day after tomorrow",
+            "I sat on the sun lounger and need a dentist on Thursday"})
+    void doesNotAskWhenOnlyOneDayIsMeant(String text) {
+        var result = validator.validate(text, new ParsedRequest("DENTISTRY", "2027-07-08", "09:00", "12:00"));
+
+        assertThat(result.questions()).isEmpty();
     }
 
     @Test

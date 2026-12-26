@@ -85,6 +85,7 @@ class BookingRequestIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("OPTIONS"))
                 .andExpect(jsonPath("$.message").value(containsString("Tuesday 29 December 2026")))
+                .andExpect(jsonPath("$.options[0].day").value("Tuesday 29 December 2026"))
                 .andExpect(jsonPath("$.options", hasSize(5)))
                 .andReturn().getResponse().getContentAsString();
         assertThat(appointmentCount()).isZero();

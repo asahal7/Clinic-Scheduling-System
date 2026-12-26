@@ -70,6 +70,11 @@ class ConcurrentBookingStressTest {
     @Test
     void noDoubleBookingUnderHeavyConcurrentLoad() throws Exception {
         jdbc.update("DELETE FROM appointments");
+        jdbc.update("""
+                INSERT INTO clinicians (name, specialty, consultation_fee)
+                SELECT 'Dr Stress ' || n, 'GENERAL_PRACTICE', 60 FROM generate_series(0, ?) AS n
+                ON CONFLICT DO NOTHING
+                """, CLINICIANS - 1);
 
         List<HttpRequest> requests = buildRequests();
         HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();

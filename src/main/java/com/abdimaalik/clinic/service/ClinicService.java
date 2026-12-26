@@ -19,6 +19,7 @@ import com.abdimaalik.clinic.dto.AppointmentResponseDTO;
 import com.abdimaalik.clinic.messaging.AppointmentBookedEvent;
 import com.abdimaalik.clinic.messaging.OutboxRepository;
 import com.abdimaalik.clinic.repository.AppointmentRepository;
+import com.abdimaalik.clinic.repository.ClinicianRepository;
 
 @Service
 public class ClinicService {
@@ -29,10 +30,13 @@ public class ClinicService {
             "Appointment overlaps with an existing active appointment for this clinician.";
 
     private final AppointmentRepository appointmentRepository;
+    private final ClinicianRepository clinicianRepository;
     private final OutboxRepository outbox;
 
-    public ClinicService(AppointmentRepository appointmentRepository, OutboxRepository outbox) {
+    public ClinicService(AppointmentRepository appointmentRepository, ClinicianRepository clinicianRepository,
+                         OutboxRepository outbox) {
         this.appointmentRepository = appointmentRepository;
+        this.clinicianRepository = clinicianRepository;
         this.outbox = outbox;
     }
 
@@ -45,16 +49,20 @@ public class ClinicService {
     @Transactional
     public AppointmentResponseDTO scheduleAppointment(AppointmentDTO dto) {
         validateAppointment(dto);
+        // Everything below uses the official spelling, so "dr brown" and "Dr Brown" share one lock and one diary.
+        String clinicianName = clinicianRepository.findOfficialName(dto.getClinicianName())
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "We don't have a clinician called \"" + dto.getClinicianName().trim() + "\"."));
         // The exclusion constraint already makes double booking impossible. The lock is kept
         // because concurrent inserts into it can deadlock; queueing per clinician avoids that.
-        appointmentRepository.lockClinicianSchedule(dto.getClinicianName().trim());
-        validateNoOverlap(dto);
+        appointmentRepository.lockClinicianSchedule(clinicianName);
+        validateNoOverlap(clinicianName, dto);
 
         Appointment appointment = new Appointment();
         appointment.setId(UUID.randomUUID());
         appointment.setPatientName(dto.getPatientName().trim());
         appointment.setPatientEmail(trimToNull(dto.getPatientEmail()));
-        appointment.setClinicianName(dto.getClinicianName().trim());
+        appointment.setClinicianName(clinicianName);
         appointment.setStartTime(dto.getStartTime());
         appointment.setEndTime(dto.getEndTime());
         appointment.setFee(dto.getFee());
@@ -139,6 +147,10 @@ public class ClinicService {
                                                         AppointmentStatus status,
                                                         Pageable pageable) {
         Page<Appointment> appointments;
+        if (clinicianName != null) {
+            // A full name in any spelling finds that clinician; part of a name still works as a search.
+            clinicianName = clinicianRepository.findOfficialName(clinicianName).orElse(clinicianName);
+        }
 
         if (clinicianName != null && !clinicianName.isBlank() && status != null) {
             appointments = appointmentRepository.findByClinicianNameContainingIgnoreCaseAndStatus(
@@ -219,10 +231,10 @@ public class ClinicService {
         return value == null || value.isBlank() ? null : value.trim();
     }
 
-    private void validateNoOverlap(AppointmentDTO dto) {
+    private void validateNoOverlap(String clinicianName, AppointmentDTO dto) {
         boolean overlaps =
                 appointmentRepository.existsByClinicianNameAndStartTimeLessThanAndEndTimeGreaterThanAndStatusNot(
-                        dto.getClinicianName().trim(),
+                        clinicianName,
                         dto.getEndTime(),
                         dto.getStartTime(),
                         AppointmentStatus.CANCELLED
